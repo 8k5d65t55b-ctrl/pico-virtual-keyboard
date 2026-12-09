@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.bluetooth.*;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Bundle;
 import android.graphics.Color;
@@ -19,10 +20,15 @@ public class MainActivity extends Activity {
     private BluetoothHidDevice hid;
     private BluetoothDevice host;
     private TextView status;
+
     private boolean ready = false;
     private boolean shift = false;
     private boolean ctrl = false;
     private boolean alt = false;
+    private boolean caps = false;
+
+    private final Map<String, Button> modifiers =
+        new HashMap<>();
 
     private final byte[] descriptor = {
         0x05,0x01,0x09,0x06,(byte)0xA1,0x01,
@@ -42,8 +48,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        getWindow().getDecorView().setSystemUiVisibility(
-            5894);
+        getWindow().getDecorView()
+            .setSystemUiVisibility(5894);
 
         createKeyboard();
 
@@ -54,14 +60,29 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(
-                Manifest.permission.BLUETOOTH_CONNECT)
-                != PackageManager.PERMISSION_GRANTED) {
+        checkPermissions();
+    }
+
+    private boolean hasPermissions() {
+
+        if (Build.VERSION.SDK_INT < 31)
+            return true;
+
+        return checkSelfPermission(
+            Manifest.permission.BLUETOOTH_CONNECT)
+            == PackageManager.PERMISSION_GRANTED
+
+            && checkSelfPermission(
+            Manifest.permission.BLUETOOTH_ADVERTISE)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void checkPermissions() {
+
+        if (!hasPermissions()) {
 
             requestPermissions(new String[]{
                 Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_ADVERTISE
             }, 10);
 
@@ -72,156 +93,311 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(
-        int request, String[] permissions, int[] results) {
+        int request,
+        String[] permissions,
+        int[] results) {
 
         super.onRequestPermissionsResult(
             request, permissions, results);
 
-        if (request == 10 &&
-            results.length > 0 &&
-            results[0] == PackageManager.PERMISSION_GRANTED) {
-            initBluetooth();
-        } else {
-            status.setText("Izin Bluetooth diperlukan");
+        if (request == 10) {
+            if (hasPermissions())
+                initBluetooth();
+            else
+                status.setText("Izin Bluetooth diperlukan");
         }
     }
 
     private void initBluetooth() {
-        if (!adapter.isEnabled()) {
-            startActivityForResult(
-                new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),
-                20);
+
+        if (adapter == null || !hasPermissions())
             return;
+
+        if (hid != null)
+            return;
+
+        try {
+
+            if (!adapter.isEnabled()) {
+
+                startActivityForResult(
+                    new Intent(
+                        BluetoothAdapter.ACTION_REQUEST_ENABLE),
+                    20);
+
+                return;
+            }
+
+            boolean supported = adapter.getProfileProxy(
+                this,
+                new BluetoothProfile.ServiceListener() {
+
+                    @Override
+                    public void onServiceConnected(
+                        int profile,
+                        BluetoothProfile proxy) {
+
+                        if (profile !=
+                            BluetoothProfile.HID_DEVICE)
+                            return;
+
+                        hid = (BluetoothHidDevice) proxy;
+
+                        registerKeyboard();
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(
+                        int profile) {
+
+                        hid = null;
+                        host = null;
+                        ready = false;
+
+                        status.setText(
+                            "Layanan Bluetooth terputus");
+                    }
+
+                },
+                BluetoothProfile.HID_DEVICE);
+
+            if (!supported)
+                status.setText(
+                    "Bluetooth HID tidak didukung");
+
+        } catch (Exception e) {
+
+            status.setText(
+                "Bluetooth error: " + e.getMessage());
         }
+    }
 
-        boolean supported = adapter.getProfileProxy(
-            this, new BluetoothProfile.ServiceListener() {
+    private void registerKeyboard() {
 
-                @Override
-                public void onServiceConnected(
-                    int profile, BluetoothProfile proxy) {
+        try {
 
-                    hid = (BluetoothHidDevice) proxy;
+            BluetoothHidDeviceAppSdpSettings settings =
+                new BluetoothHidDeviceAppSdpSettings(
+                    "PICO Virtual Keyboard",
+                    "MatePad Bluetooth Keyboard",
+                    "Albert",
+                    (byte)0x40,
+                    descriptor);
 
-                    BluetoothHidDeviceAppSdpSettings settings =
-                        new BluetoothHidDeviceAppSdpSettings(
-                            "PICO Virtual Keyboard",
-                            "Tablet Bluetooth Keyboard",
-                            "Albert",
-                            (byte)0x40,
-                            descriptor);
+            boolean accepted = hid.registerApp(
+                settings,
+                null,
+                null,
+                getMainExecutor(),
 
-                    boolean accepted = hid.registerApp(
-                        settings, null, null,
-                        getMainExecutor(),
-                        new BluetoothHidDevice.Callback() {
+                new BluetoothHidDevice.Callback() {
 
-                            @Override
-                            public void onAppStatusChanged(
-                                BluetoothDevice device,
-                                boolean registered) {
+                    @Override
+                    public void onAppStatusChanged(
+                        BluetoothDevice device,
+                        boolean registered) {
 
-                                ready = registered;
-                                status.setText(registered ?
-                                    "Bluetooth HID siap" :
-                                    "Bluetooth HID tidak aktif");
-                            }
+                        ready = registered;
 
-                            @Override
-                            public void onConnectionStateChanged(
-                                BluetoothDevice device, int state) {
+                        if (registered) {
 
-                                if (state ==
-                                    BluetoothProfile.STATE_CONNECTED) {
+                            status.setText(
+                                "HID siap - tekan Pair");
 
-                                    host = device;
-                                    status.setText(
-                                        "Terhubung: " + device.getName());
+                        } else {
 
-                                } else if (state ==
-                                    BluetoothProfile.STATE_DISCONNECTED) {
+                            host = null;
 
-                                    host = null;
-                                    status.setText("Tidak terhubung");
-                                }
-                            }
-                        });
+                            status.setText(
+                                "Bluetooth HID tidak aktif");
+                        }
+                    }
 
-                    if (!accepted)
-                        status.setText("Registrasi HID gagal");
-                }
+                    @Override
+                    public void onConnectionStateChanged(
+                        BluetoothDevice device,
+                        int state) {
 
-                @Override
-                public void onServiceDisconnected(int profile) {
-                    hid = null;
-                    host = null;
-                    ready = false;
-                }
-            }, BluetoothProfile.HID_DEVICE);
+                        if (state ==
+                            BluetoothProfile.STATE_CONNECTED) {
 
-        if (!supported)
-            status.setText("Profil Bluetooth HID tidak tersedia");
+                            host = device;
+
+                            status.setText(
+                                "Terhubung: " +
+                                device.getName());
+
+                        } else if (state ==
+                            BluetoothProfile.STATE_CONNECTING) {
+
+                            status.setText(
+                                "Menghubungkan...");
+
+                        } else if (state ==
+                            BluetoothProfile.STATE_DISCONNECTED) {
+
+                            if (device.equals(host))
+                                host = null;
+
+                            status.setText(
+                                "Bluetooth terputus");
+                        }
+                    }
+                });
+
+            if (!accepted)
+                status.setText("Registrasi HID gagal");
+
+        } catch (Exception e) {
+
+            status.setText(
+                "HID error: " + e.getMessage());
+        }
     }
 
     @Override
     protected void onActivityResult(
-        int request, int result, Intent data) {
+        int request,
+        int result,
+        Intent data) {
 
-        super.onActivityResult(request, result, data);
+        super.onActivityResult(request,result,data);
 
-        if (request == 20 && result == RESULT_OK)
-            initBluetooth();
-    }
+        if (request == 20) {
 
-    private void connectDevice() {
-        if (!ready || hid == null) {
-            status.setText("Bluetooth HID belum siap");
-            return;
+            if (result == RESULT_OK)
+                initBluetooth();
+            else
+                status.setText("Aktifkan Bluetooth");
         }
-
-        ArrayList<BluetoothDevice> devices =
-            new ArrayList<>(adapter.getBondedDevices());
-
-        if (devices.isEmpty()) {
-            new AlertDialog.Builder(this)
-                .setTitle("Pairing Bluetooth")
-                .setMessage("Pasangkan tablet dengan PICO terlebih dahulu.")
-                .setPositiveButton("Pairing", (d,w) -> discoverable())
-                .setNegativeButton("Batal", null)
-                .show();
-            return;
-        }
-
-        String[] names = new String[devices.size()];
-
-        for (int i = 0; i < devices.size(); i++) {
-            names[i] = devices.get(i).getName()
-                + " - " + devices.get(i).getAddress();
-        }
-
-        new AlertDialog.Builder(this)
-            .setTitle("Pilih PICO 4 Ultra")
-            .setItems(names, (dialog, index) -> {
-                status.setText("Menghubungkan...");
-                if (!hid.connect(devices.get(index)))
-                    status.setText("Koneksi gagal dimulai");
-            })
-            .setNegativeButton("Batal", null)
-            .show();
     }
 
     private void discoverable() {
-        Intent intent = new Intent(
-            BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
 
-        intent.putExtra(
-            BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120);
+        if (!hasPermissions()) {
+            checkPermissions();
+            return;
+        }
 
-        startActivity(intent);
+        if (!ready) {
+
+            status.setText(
+                "Bluetooth HID belum siap");
+
+            return;
+        }
+
+        try {
+
+            Intent intent = new Intent(
+                BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
+
+            intent.putExtra(
+                BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,
+                120);
+
+            startActivity(intent);
+
+        } catch (Exception e) {
+
+            status.setText("Pairing gagal");
+        }
     }
 
-    private void sendKey(int key, boolean extraShift) {
+    private void connectDevice() {
+
+        if (!hasPermissions()) {
+            checkPermissions();
+            return;
+        }
+
+        if (!ready || hid == null) {
+
+            status.setText(
+                "Bluetooth HID belum siap");
+
+            return;
+        }
+
+        try {
+
+            ArrayList<BluetoothDevice> devices =
+                new ArrayList<>(
+                    adapter.getBondedDevices());
+
+            if (devices.isEmpty()) {
+
+                new AlertDialog.Builder(this)
+                    .setTitle("Pairing Bluetooth")
+                    .setMessage(
+                        "Buka Bluetooth pada PICO 4 Ultra, " +
+                        "kemudian cari MatePad SE.")
+                    .setPositiveButton(
+                        "Pair", (d,w) -> discoverable())
+                    .setNegativeButton("Batal",null)
+                    .show();
+
+                return;
+            }
+
+            String[] names =
+                new String[devices.size()];
+
+            for (int i = 0; i < devices.size(); i++) {
+
+                BluetoothDevice device = devices.get(i);
+
+                names[i] = device.getName() +
+                    "\n" + device.getAddress();
+            }
+
+            new AlertDialog.Builder(this)
+                .setTitle("Pilih PICO 4 Ultra")
+                .setItems(names,(dialog,index) -> {
+
+                    try {
+
+                        status.setText("Menghubungkan...");
+
+                        if (!hid.connect(devices.get(index)))
+                            status.setText("Koneksi gagal");
+
+                    } catch (Exception e) {
+
+                        status.setText("Koneksi error");
+                    }
+
+                })
+                .setNegativeButton("Batal",null)
+                .show();
+
+        } catch (Exception e) {
+
+            status.setText(
+                "Gagal membaca perangkat Bluetooth");
+        }
+    }
+
+    private void disconnectDevice() {
+
+        try {
+
+            if (hid != null && host != null) {
+
+                hid.sendReport(host,0,new byte[8]);
+                hid.disconnect(host);
+            }
+
+        } catch (Exception e) {
+
+            status.setText("Disconnect gagal");
+        }
+    }
+
+    private void sendKey(int key, boolean letter) {
+
         if (hid == null || host == null) {
+
             status.setText("Hubungkan PICO dahulu");
             return;
         }
@@ -229,108 +405,154 @@ public class MainActivity extends Activity {
         int modifier = 0;
 
         if (ctrl) modifier |= 1;
-        if (shift || extraShift) modifier |= 2;
         if (alt) modifier |= 4;
 
-        byte[] report = new byte[8];
-        report[0] = (byte) modifier;
-        report[2] = (byte) key;
+        boolean useShift =
+            letter ? (shift ^ caps) : shift;
 
-        hid.sendReport(host, 0, report);
-        hid.sendReport(host, 0, new byte[8]);
+        if (useShift)
+            modifier |= 2;
+
+        byte[] report = new byte[8];
+
+        report[0] = (byte)modifier;
+        report[2] = (byte)key;
+
+        try {
+
+            boolean sent = hid.sendReport(host,0,report);
+
+            boolean released =
+                hid.sendReport(host,0,new byte[8]);
+
+            if (!sent || !released)
+                status.setText("Pengiriman tombol gagal");
+
+        } catch (Exception e) {
+
+            status.setText("Bluetooth error");
+        }
 
         shift = false;
         ctrl = false;
         alt = false;
+
         refreshModifiers();
     }
 
-    private final Map<String, Button> modifiers =
-        new HashMap<>();
-
     private void refreshModifiers() {
+
         for (String name : modifiers.keySet()) {
-            boolean active =
-                name.equals("Shift") ? shift :
-                name.equals("Ctrl") ? ctrl : alt;
+
+            boolean active = false;
+
+            switch (name) {
+                case "Shift": active = shift; break;
+                case "Ctrl": active = ctrl; break;
+                case "Alt": active = alt; break;
+                case "Caps": active = caps; break;
+            }
 
             modifiers.get(name).setBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(
-                    Color.parseColor(active ?
-                        "#2563EB" : "#30343B")));
+                ColorStateList.valueOf(
+                    Color.parseColor(
+                        active ? "#2563EB" : "#30343B")));
         }
     }
 
     private Button button(String label) {
+
         Button b = new Button(this);
+
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setTextSize(18);
         b.setPadding(0,0,0,0);
         b.setMinimumWidth(0);
+        b.setMinimumHeight(0);
         b.setMinWidth(0);
+        b.setMinHeight(0);
+
         b.setBackgroundTintList(
-            android.content.res.ColorStateList.valueOf(
+            ColorStateList.valueOf(
                 Color.parseColor("#30343B")));
+
         return b;
     }
 
     private void createKeyboard() {
 
         LinearLayout root = new LinearLayout(this);
+
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(8,8,8,8);
-        root.setBackgroundColor(Color.parseColor("#111318"));
+
+        root.setBackgroundColor(
+            Color.parseColor("#111318"));
 
         LinearLayout toolbar = new LinearLayout(this);
 
         status = new TextView(this);
+
         status.setText("Memulai Bluetooth...");
         status.setTextColor(Color.WHITE);
-        status.setTextSize(15);
+        status.setTextSize(14);
         status.setGravity(Gravity.CENTER_VERTICAL);
 
         toolbar.addView(status,
             new LinearLayout.LayoutParams(0,-1,1));
 
         Button pair = button("Pair");
-        pair.setOnClickListener(v -> discoverable());
+
+        pair.setOnClickListener(
+            v -> discoverable());
+
         toolbar.addView(pair);
 
         Button connect = button("Connect");
-        connect.setOnClickListener(v -> connectDevice());
+
+        connect.setOnClickListener(
+            v -> connectDevice());
+
         toolbar.addView(connect);
+
+        Button disconnect = button("Disconnect");
+
+        disconnect.setOnClickListener(
+            v -> disconnectDevice());
+
+        toolbar.addView(disconnect);
 
         root.addView(toolbar,
             new LinearLayout.LayoutParams(-1,-2));
 
-        addRow(root, new String[]{
+        addRow(root,new String[]{
             "Esc","F1","F2","F3","F4","F5","F6",
             "F7","F8","F9","F10","F11","F12","Del"
         });
 
-        addRow(root, new String[]{
+        addRow(root,new String[]{
             "`","1","2","3","4","5","6","7",
             "8","9","0","-","=","Backspace"
         });
 
-        addRow(root, new String[]{
+        addRow(root,new String[]{
             "Tab","Q","W","E","R","T","Y",
             "U","I","O","P","[","]","\\"
         });
 
-        addRow(root, new String[]{
-            "A","S","D","F","G","H","J",
+        addRow(root,new String[]{
+            "Caps","A","S","D","F","G","H","J",
             "K","L",";","'","Enter"
         });
 
-        addRow(root, new String[]{
+        addRow(root,new String[]{
             "Shift","Z","X","C","V","B",
             "N","M",",",".","/","↑"
         });
 
-        addRow(root, new String[]{
+        addRow(root,new String[]{
             "Ctrl","Alt","Space","←","↓","→"
         });
 
@@ -338,30 +560,53 @@ public class MainActivity extends Activity {
     }
 
     private void addRow(
-        LinearLayout root, String[] keys) {
+        LinearLayout root,
+        String[] keys) {
 
         LinearLayout row = new LinearLayout(this);
 
         for (String label : keys) {
+
             Button b = button(label);
 
-            float weight = label.equals("Space") ? 6 :
-                label.equals("Backspace") ||
-                label.equals("Enter") ||
-                label.equals("Shift") ? 1.8f : 1;
+            float weight = 1;
+
+            switch (label) {
+
+                case "Space":
+                    weight = 6;
+                    break;
+
+                case "Backspace":
+                case "Enter":
+                case "Shift":
+                    weight = 1.8f;
+                    break;
+
+                case "Caps":
+                case "Tab":
+                    weight = 1.4f;
+                    break;
+            }
 
             LinearLayout.LayoutParams p =
-                new LinearLayout.LayoutParams(0,-1,weight);
+                new LinearLayout.LayoutParams(
+                    0,-1,weight);
 
             p.setMargins(2,2,2,2);
+
             row.addView(b,p);
 
             if (label.equals("Shift") ||
                 label.equals("Ctrl") ||
-                label.equals("Alt"))
-                modifiers.put(label,b);
+                label.equals("Alt") ||
+                label.equals("Caps")) {
 
-            b.setOnClickListener(v -> handleKey(label));
+                modifiers.put(label,b);
+            }
+
+            b.setOnClickListener(
+                v -> handleKey(label));
         }
 
         root.addView(row,
@@ -371,9 +616,23 @@ public class MainActivity extends Activity {
     private void handleKey(String key) {
 
         switch (key) {
-            case "Shift": shift = !shift; break;
-            case "Ctrl": ctrl = !ctrl; break;
-            case "Alt": alt = !alt; break;
+
+            case "Shift":
+                shift = !shift;
+                break;
+
+            case "Ctrl":
+                ctrl = !ctrl;
+                break;
+
+            case "Alt":
+                alt = !alt;
+                break;
+
+            case "Caps":
+                caps = !caps;
+                break;
+
             case "Enter": sendKey(40,false); return;
             case "Esc": sendKey(41,false); return;
             case "Backspace": sendKey(42,false); return;
@@ -386,38 +645,80 @@ public class MainActivity extends Activity {
             case "↑": sendKey(82,false); return;
 
             default:
+
                 if (key.matches("F[0-9]+")) {
-                    sendKey(57 +
-                        Integer.parseInt(key.substring(1)),false);
+
+                    sendKey(
+                        57 + Integer.parseInt(
+                            key.substring(1)),false);
+
                     return;
                 }
 
                 if (key.length() == 1) {
+
                     char c = key.charAt(0);
 
-                    if (c >= 'A' && c <= 'Z')
-                        sendKey(c-'A'+4,false);
-                    else if (c >= '1' && c <= '9')
-                        sendKey(c-'1'+30,false);
-                    else if (c == '0')
-                        sendKey(39,false);
-                    else {
-                        String symbols = "-=[]\\";
-                        int index = symbols.indexOf(c);
+                    if (c >= 'A' && c <= 'Z') {
 
-                        if (index >= 0)
-                            sendKey(45+index,false);
-                        else {
-                            String other = ";'`,./";
-                            index = other.indexOf(c);
-                            if (index >= 0)
-                                sendKey(51+index,false);
+                        sendKey(c-'A'+4,true);
+
+                    } else if (c >= '1' && c <= '9') {
+
+                        sendKey(c-'1'+30,false);
+
+                    } else if (c == '0') {
+
+                        sendKey(39,false);
+
+                    } else {
+
+                        switch (c) {
+
+                            case '-': sendKey(45,false); break;
+                            case '=': sendKey(46,false); break;
+                            case '[': sendKey(47,false); break;
+                            case ']': sendKey(48,false); break;
+                            case '\\': sendKey(49,false); break;
+                            case ';': sendKey(51,false); break;
+                            case '\'': sendKey(52,false); break;
+                            case '`': sendKey(53,false); break;
+                            case ',': sendKey(54,false); break;
+                            case '.': sendKey(55,false); break;
+                            case '/': sendKey(56,false); break;
                         }
                     }
                 }
+
                 return;
         }
 
         refreshModifiers();
+    }
+
+    @Override
+    protected void onDestroy() {
+
+        try {
+
+            if (hid != null) {
+
+                if (host != null) {
+
+                    hid.sendReport(host,0,new byte[8]);
+                    hid.disconnect(host);
+                }
+
+                hid.unregisterApp();
+
+                if (adapter != null)
+                    adapter.closeProfileProxy(
+                        BluetoothProfile.HID_DEVICE,hid);
+            }
+
+        } catch (Exception ignored) {
+        }
+
+        super.onDestroy();
     }
 }
